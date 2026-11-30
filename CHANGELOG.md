@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.7.3] - 2026-11-30
+
+- fix(plugins): fix PHP 8.5 SplObjectStorage deprecation, ruff/mypy python-sdk fallback, and isolated mirror preflight paths
+- fix(plugins): harden all 12 CMS plugins, SDKs, and WordPress live CI gate to 10/10
+- docs(plugins): add 6-language READMEs (EN/zh-CN/ru/es/de/tr) and YouTube walkthrough previews across all 25 Paymos-labs repos
+
 ## [1.7.2] - 2026-11-22
 
 - fix(plugins,sdk,ci): fix PrestaShop/Shopware6/CMS locale & scalar bugs, Python webhook digits, atomic mirror pushes, token redaction, and release CI reliability (BUG-1434..1437, BUG-1461..1467, BUG-1478..1481)
