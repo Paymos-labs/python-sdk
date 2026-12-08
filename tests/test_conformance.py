@@ -314,6 +314,25 @@ class ConformanceTests(unittest.TestCase):
         self.assertNotIn("products", captured_bodies[4])
         self.assertNotIn("products", null_invoice["order"])
 
+    def test_iterate_rejects_non_adjacent_cursor_cycle(self):
+        pages = [
+            Response(200, json.dumps({"items": [{"invoice_id": "inv_1"}], "next_cursor": "cur_a"}), {}),
+            Response(200, json.dumps({"items": [{"invoice_id": "inv_2"}], "next_cursor": "cur_b"}), {}),
+            Response(200, json.dumps({"items": [{"invoice_id": "inv_3"}], "next_cursor": "cur_a"}), {}),
+        ]
+        calls = 0
+
+        def transport(method, url, headers, body, timeout):
+            nonlocal calls
+            page = pages[calls]
+            calls += 1
+            return page
+
+        client = Paymos("pk_test_key", "sk_test_secret", transport=transport, max_retries=0, clock=lambda: 1700000000)
+        with self.assertRaises(PaymosError):
+            list(client.invoices.iterate(max_pages=10))
+        self.assertEqual(3, calls)
+
 
 if __name__ == "__main__":
     unittest.main()

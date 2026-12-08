@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.7.4] - 2026-12-08
+
+- fix(wave4b1): connect poll recovery, SDK redirect/HTTPS/cursor-cycle guards, release provenance & ops docs (BUG-1180, BUG-1215, BUG-1216, BUG-1226)
+
 ## [1.7.3] - 2026-11-30
 
 - fix(plugins): fix PHP 8.5 SplObjectStorage deprecation, ruff/mypy python-sdk fallback, and isolated mirror preflight paths
