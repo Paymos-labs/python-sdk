@@ -116,6 +116,60 @@ def credit_deposit(deposit):
 
 Четыре детали, на которых легко ошибиться, если действовать наугад. Повторный вызов с тем же `external_id` возвращает **тот же** канал — код `200` вместо `201`, и в обоих ответах приходит объект канала, так что вызывать метод на каждой оплате безопасно: повтор не создаёт дубль и не считается ошибкой. Ключ `address` у сети отсутствует, пока сеть не завершит выпуск адреса, и после появления уже не меняется — отсутствие адреса значит «ещё готовится», а не «адреса нет». Отсутствующий `minimum_deposit` значит «сейчас нельзя рассчитать минимум», никогда «минимума нет» — если принять его за ноль, клиент сможет отправить перевод ниже актуального минимума, и он не зачислится. Наконец, `next_cursor` никогда не пустой, даже на странице без элементов: сохраните его и продолжайте с него, не крутите цикл до ложного значения, как делает `iterate()` в обычных списках — такой цикл либо зависнет бесконечно, либо остановится на первой пустой странице и незаметно сорвёт сверку. Поле `confirmed_from` задаёт нижнюю границу только для первого запроса; дальше продолжение идёт исключительно по сохранённому курсору.
 
+### Каталог, курсы и методы оплаты
+
+```python
+# Публичный каталог активов и сетей — GET /v1/catalog (без API-ключа и HMAC-заголовков)
+catalog = paymos.catalog.get()
+
+# Актуальные курсы — GET /v1/rates (ключ pk_ или rk_)
+rates = paymos.rates.get(currency=["USDT", "USDC"], fiat=["USD", "EUR"])
+
+# Методы оплаты проекта и payment_window_seconds — GET /v1/projects/{project_id}/payment-methods (ключ pk_)
+methods = paymos.projects.payment_methods("prj_...")
+print(methods["payment_window_seconds"], len(methods["items"]))
+```
+
+### Выводы, оценка комиссии и идемпотентность
+
+С ключом выплат (`rk_test_...` или `rk_live_...`) проверьте доступные сети, минимумы, комиссии и оценку адреса (`warm`/`cold`) до создания вывода:
+
+```python
+from paymos import ConflictError
+
+options = paymos.withdrawals.options()
+estimate = paymos.withdrawals.estimate(
+    currency="USDT",
+    network="TRC20",
+    destination_address="TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+    amount="50.00",
+)
+print(estimate["fee"], estimate["destination_state"], estimate["total_debit"], estimate["blockers"])
+
+try:
+    withdrawal = paymos.withdrawals.create(
+        destination_address="TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+        network="TRC20",
+        currency="USDT",
+        amount="50.00",
+        external_order_id="payout_2026_05_01_001",
+        max_fee="2.00",  # необязательный потолок комиссии
+    )
+except ConflictError as err:
+    if err.code == "withdrawal_fee_exceeded":
+        print(err.actual_fee, err.max_fee)
+    elif err.code == "withdrawal_idempotency_conflict":
+        print(err.existing_withdrawal_id, err.conflicting_fields)
+    raise
+
+# После отправки транзакции элементы списка содержат tx_hash и explorer_url
+page = paymos.withdrawals.list(status=["completed"], limit=20)
+for item in page["items"]:
+    print(item["withdrawal_id"], item.get("tx_hash"), item.get("explorer_url"))
+```
+
+Параметр `max_fee` отклонит вывод с кодом `409 withdrawal_fee_exceeded` (`err.actual_fee`, `err.max_fee`), если текущая комиссия сети превысит заданный предел. В `withdrawals.create` при повторе действует строгая проверка параметров: тот же `external_order_id` с прежними параметрами вернёт HTTP `200` и заголовок `Idempotent-Replayed: true`, а изменённые параметры поднимут `ConflictError` (`409 withdrawal_idempotency_conflict`) с `err.existing_withdrawal_id` и `err.conflicting_fields`.
+
 Ошибки API выбрасывают типизированные подклассы `ApiError` и сохраняют HTTP-статус, детали ошибки (problem details), поле, код ошибки, заголовки и значение `Retry-After`. Транспорт по умолчанию не переходит по редиректам: подписанный запрос уходит только на `base_url`, а ответ `3xx` поднимает `ApiError` с этим статусом. Параметр `timeout` (в секундах, по умолчанию 30) ограничивает каждую блокирующую сокетную операцию — подключение и каждое чтение — а не весь запрос целиком: сервер, отдающий данные медленно, способен растянуть одну попытку дольше `timeout`. Повторы добавляют собственные попытки.
 
 Проверяйте подпись вебхуков по точному сырому телу запроса до разбора JSON:

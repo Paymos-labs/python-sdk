@@ -116,6 +116,60 @@ def credit_deposit(deposit):
 
 Vier Punkte, über die man leicht stolpert, wenn man rät. Das Wiederholen derselben `external_id` gibt **denselben** Channel zurück — `200` statt `201`, und beide Antworten enthalten den Channel; der Aufruf bei jedem Checkout ist also gefahrlos, da eine Wiederholung weder ein Duplikat noch ein Fehler ist. Das Feld `address` eines Netzwerks fehlt, bis die Bereitstellung abgeschlossen ist, und ändert sich danach nie wieder — fehlend bedeutet „noch nicht“, nicht „keine Adresse“. Ein fehlendes `minimum_deposit` bedeutet „wir können gerade kein Minimum angeben“, niemals „es gibt kein Minimum“ — wer es als Null interpretiert, akzeptiert Einzahlungen unterhalb des gültigen Minimums, die niemals gutgeschrieben werden. Und `next_cursor` ist niemals leer, auch nicht auf einer Seite ohne Einträge: Speichern Sie ihn und setzen Sie von dort aus fort, und laufen Sie niemals in einer Schleife bis er falsy ist, wie `iterate()` eine Liste beendet — eine solche Schleife läuft entweder endlos oder bricht bei der ersten ruhigen Seite ab und lässt den Abgleich unbemerkt zurückfallen. `confirmed_from` ist nur die Untergrenze für den ersten Poll; danach dient ausschließlich der gespeicherte Cursor zur Fortsetzung.
 
+### Katalog, Wechselkurse und Zahlungsmethoden
+
+```python
+# Öffentlicher Asset- und Netzwerkkatalog — GET /v1/catalog (ohne API-Key und HMAC-Header)
+catalog = paymos.catalog.get()
+
+# Wechselkurse — GET /v1/rates (Payment-Key pk_ oder Payout-Key rk_)
+rates = paymos.rates.get(currency=["USDT", "USDC"], fiat=["USD", "EUR"])
+
+# Projekt-Zahlungsmethoden und payment_window_seconds — GET /v1/projects/{project_id}/payment-methods (pk_-Schlüssel)
+methods = paymos.projects.payment_methods("prj_...")
+print(methods["payment_window_seconds"], len(methods["items"]))
+```
+
+### Auszahlungen, Gebührenschätzung und Idempotenz
+
+Prüfen Sie mit einem Payout-Schlüssel (`rk_test_...` oder `rk_live_...`) verfügbare Netzwerke, Mindestbeträge, Gebühren und eine Warm/Cold-Schätzung vor der Auszahlung:
+
+```python
+from paymos import ConflictError
+
+options = paymos.withdrawals.options()
+estimate = paymos.withdrawals.estimate(
+    currency="USDT",
+    network="TRC20",
+    destination_address="TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+    amount="50.00",
+)
+print(estimate["fee"], estimate["destination_state"], estimate["total_debit"], estimate["blockers"])
+
+try:
+    withdrawal = paymos.withdrawals.create(
+        destination_address="TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+        network="TRC20",
+        currency="USDT",
+        amount="50.00",
+        external_order_id="payout_2026_05_01_001",
+        max_fee="2.00",  # optionale Gebührenobergrenze
+    )
+except ConflictError as err:
+    if err.code == "withdrawal_fee_exceeded":
+        print(err.actual_fee, err.max_fee)
+    elif err.code == "withdrawal_idempotency_conflict":
+        print(err.existing_withdrawal_id, err.conflicting_fields)
+    raise
+
+# Nach dem Broadcast enthalten Listeneinträge optional tx_hash und explorer_url
+page = paymos.withdrawals.list(status=["completed"], limit=20)
+for item in page["items"]:
+    print(item["withdrawal_id"], item.get("tx_hash"), item.get("explorer_url"))
+```
+
+Mit `max_fee` lehnt der Server eine Auszahlung per `409 withdrawal_fee_exceeded` (`err.actual_fee`, `err.max_fee`) ab, sobald die aktuelle Gebühr darüber liegt. `withdrawals.create` prüft Parameter bei Wiederholungen strikt: dieselbe `external_order_id` mit identischen Parametern liefert HTTP `200` samt `Idempotent-Replayed: true`, während abweichende Parameter `ConflictError` (`409 withdrawal_idempotency_conflict`) mit `err.existing_withdrawal_id` und `err.conflicting_fields` auslösen.
+
 API-Fehler lösen typisierte Unterklassen von `ApiError` aus und bewahren HTTP-Status, Problem-Details, Feldnamen, Fehlercode, Header und den `Retry-After`-Wert. Der Standard-Transport folgt keinen Weiterleitungen: Eine signierte Anfrage geht ausschließlich an `base_url`, und eine `3xx`-Antwort löst `ApiError` mit diesem Status aus. `timeout` (Sekunden, Standard 30) begrenzt jede einzelne blockierende Socket-Operation — Verbindungsaufbau und jeden Lesevorgang —, nicht die gesamte Anfrage: Ein langsam sendender Server kann einen einzelnen Versuch länger als `timeout` dauern lassen. Wiederholungsversuche bringen jeweils eigene Versuche mit.
 
 Verifizieren Sie Webhooks stets gegen den exakten Raw-Request-Body vor dem Parsen:

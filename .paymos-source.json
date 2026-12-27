@@ -1,6 +1,6 @@
 {
   "source_repository": "Paymos-labs/paymos",
   "source_path": "plugins/python-sdk",
-  "source_commit": "9dbcea15f7f44ba8059bae6e642a2d7120c6b353",
-  "version": "1.7.4"
+  "source_commit": "f454d1c5d347c2aaf4211ea63adaf87b601201b5",
+  "version": "1.8.0"
 }

@@ -116,6 +116,60 @@ def credit_deposit(deposit):
 
 Tahmin yürüten geliştiricileri yanıltan dört ayrıntı. Aynı `external_id` değerini tekrarlamak **aynı** kanalı döndürür — `201` yerine `200` döner ve her iki gövde de bir kanaldır; bu yüzden her ödeme adımında çağırmak güvenlidir: tekrar bir kopya ya da hata değildir. Bir ağın `address` alanı, o ağın tahsisi tamamlanana kadar eksiktir ve bir kez göründükten sonra asla değişmez; dolayısıyla eksik olması "adres yok" değil, "henüz hazır değil" demektir. Eksik bir `minimum_deposit` asla "minimum yok" değil, "şu anda minimum fiyatlandırılamıyor" anlamına gelir — bunu sıfır olarak okumak, satıcının güncel minimumun altında kalan ve asla hesaba geçmeyecek bir yatırımı kabul etmesine neden olur. Ve `next_cursor` hiçbir öğe içermeyen bir sayfada bile asla boş değildir: değerini saklayın ve buradan devam edin; `iterate()` metodunun bir listeyi sonlandırması gibi falsy olana kadar döngü kurmayın, çünkü bu döngü ya sonsuza dek döner ya da ilk sessiz sayfada durup mutabakatı sessizce geride bırakır. `confirmed_from` yalnızca ilk yoklamanın alt sınırıdır; sonrasında devam mekanizması saklanan imleçtir.
 
+### Katalog, kurlar ve ödeme yöntemleri
+
+```python
+# Herkese açık varlık ve ağ kataloğu — GET /v1/catalog (API anahtarı veya HMAC başlığı olmadan)
+catalog = paymos.catalog.get()
+
+# Güncel kurlar — GET /v1/rates (Payment pk_ veya Payout rk_ anahtarı)
+rates = paymos.rates.get(currency=["USDT", "USDC"], fiat=["USD", "EUR"])
+
+# Proje ödeme yöntemleri ve payment_window_seconds — GET /v1/projects/{project_id}/payment-methods (pk_ anahtarı)
+methods = paymos.projects.payment_methods("prj_...")
+print(methods["payment_window_seconds"], len(methods["items"]))
+```
+
+### Çekimler, komisyon tahmini ve idempotans
+
+Çekim oluşturmadan önce bir Payout anahtarıyla (`rk_test_...` veya `rk_live_...`) uygun ağları, alt limitleri, komisyonları ve `warm`/`cold` hedef tahminini kontrol edin:
+
+```python
+from paymos import ConflictError
+
+options = paymos.withdrawals.options()
+estimate = paymos.withdrawals.estimate(
+    currency="USDT",
+    network="TRC20",
+    destination_address="TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+    amount="50.00",
+)
+print(estimate["fee"], estimate["destination_state"], estimate["total_debit"], estimate["blockers"])
+
+try:
+    withdrawal = paymos.withdrawals.create(
+        destination_address="TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+        network="TRC20",
+        currency="USDT",
+        amount="50.00",
+        external_order_id="payout_2026_05_01_001",
+        max_fee="2.00",  # isteğe bağlı komisyon tavanı
+    )
+except ConflictError as err:
+    if err.code == "withdrawal_fee_exceeded":
+        print(err.actual_fee, err.max_fee)
+    elif err.code == "withdrawal_idempotency_conflict":
+        print(err.existing_withdrawal_id, err.conflicting_fields)
+    raise
+
+# Çekim ağa yayınlandıktan sonra liste öğelerinde tx_hash ve explorer_url yer alır
+page = paymos.withdrawals.list(status=["completed"], limit=20)
+for item in page["items"]:
+    print(item["withdrawal_id"], item.get("tx_hash"), item.get("explorer_url"))
+```
+
+`max_fee` tanımlandığında canlı ağ komisyonu tavanı aşarsa işlem `409 withdrawal_fee_exceeded` (`err.actual_fee`, `err.max_fee`) ile reddedilir. `withdrawals.create` tekrarda parametreleri sıkı biçimde doğrular: aynı `external_order_id` ve birebir aynı parametrelerle tekrar çağrı HTTP `200` ile `Idempotent-Replayed: true` döndürür; farklı parametrelerde `ConflictError` (`409 withdrawal_idempotency_conflict`, `err.existing_withdrawal_id` ve `err.conflicting_fields`) fırlatılır.
+
 API hataları `ApiError` sınıfının tipli alt sınıflarını fırlatır ve HTTP durumunu, sorun ayrıntılarını (*problem details*), alanı, hata kodunu, başlıkları ve `Retry-After` değerini korur. Varsayılan aktarım katmanı yönlendirmeleri takip etmez: imzalı bir istek yalnızca `base_url` adresine gönderilir ve `3xx` yanıtı bu durum koduyla `ApiError` fırlatır. `timeout` (saniye, varsayılan 30) tüm isteği değil, her bir engelleyici soket işlemini — bağlanma ve her okuma — sınırlar: yavaş veri göndermeye devam eden bir sunucu tek bir denemenin `timeout` süresinden uzun sürmesine yol açabilir. Yeniden denemeler kendi denemelerini ekler.
 
 Webhook'ları ayrıştırmadan önce isteğin kesin ham gövdesine karşı doğrulayın:

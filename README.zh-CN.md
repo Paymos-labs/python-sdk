@@ -116,6 +116,60 @@ def credit_deposit(deposit):
 
 调用方如果凭直觉假设，容易在四个细节上踩坑。重复传入相同的 `external_id` 会返回**同一个**通道——状态码是 `200` 而不是 `201`，两次响应体都是通道对象，因此每次结账直接调用都是安全的：重复调用既不是重复创建，也不是错误。在某条网络完成地址分配之前，该网络的 `address` 字段会缺失，且一旦生成永不改变，因此缺失表示“尚未分配完成”，而不是“没有地址”。缺失的 `minimum_deposit` 表示“当前暂时无法报价最小充值额”，绝不代表“没有最小额度”——将其当作 0 处理会让商户接受低于实时最小额的充值，而该笔充值永远不会入账。此外，`next_cursor` 永远不为空，哪怕当前页一条记录都没有：请保存它并从它继续轮询，切勿像 `iterate()` 遍历列表那样循环直到它为假值（falsy），因为这种循环要么无限空转，要么在第一个空页就提前退出，导致对账悄悄落后。`confirmed_from` 仅作为首次轮询的下界；此后一律依赖保存下来的游标继续拉取。
 
+### 目录查询、汇率与项目支付方式
+
+```python
+# 公开资产与网络目录 — GET /v1/catalog（不发送 API 密钥或 HMAC 请求头）
+catalog = paymos.catalog.get()
+
+# 实时汇率 — GET /v1/rates（支持 pk_ 或 rk_ 密钥）
+rates = paymos.rates.get(currency=["USDT", "USDC"], fiat=["USD", "EUR"])
+
+# 项目支付方式与 payment_window_seconds — GET /v1/projects/{project_id}/payment-methods（需要 pk_ 密钥）
+methods = paymos.projects.payment_methods("prj_...")
+print(methods["payment_window_seconds"], len(methods["items"]))
+```
+
+### 提现、费用预估与幂等校验
+
+发起提现前，使用出款密钥（`rk_test_...` 或 `rk_live_...`）查询可用网络、最低限额、手续费以及目标地址的 `warm`/`cold` 预估：
+
+```python
+from paymos import ConflictError
+
+options = paymos.withdrawals.options()
+estimate = paymos.withdrawals.estimate(
+    currency="USDT",
+    network="TRC20",
+    destination_address="TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+    amount="50.00",
+)
+print(estimate["fee"], estimate["destination_state"], estimate["total_debit"], estimate["blockers"])
+
+try:
+    withdrawal = paymos.withdrawals.create(
+        destination_address="TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+        network="TRC20",
+        currency="USDT",
+        amount="50.00",
+        external_order_id="payout_2026_05_01_001",
+        max_fee="2.00",  # 可选手续费上限
+    )
+except ConflictError as err:
+    if err.code == "withdrawal_fee_exceeded":
+        print(err.actual_fee, err.max_fee)
+    elif err.code == "withdrawal_idempotency_conflict":
+        print(err.existing_withdrawal_id, err.conflicting_fields)
+    raise
+
+# 广播上链后，提现列表条目包含可选的 tx_hash 与 explorer_url
+page = paymos.withdrawals.list(status=["completed"], limit=20)
+for item in page["items"]:
+    print(item["withdrawal_id"], item.get("tx_hash"), item.get("explorer_url"))
+```
+
+传入 `max_fee` 可在实时手续费超过上限时直接拒绝出款（`409 withdrawal_fee_exceeded`，附带 `err.actual_fee` 与 `err.max_fee`）。`withdrawals.create` 在重放时严格校验参数：相同 `external_order_id` 且参数完全一致会返回 HTTP `200` 与 `Idempotent-Replayed: true`，参数不一致则抛出 `ConflictError`（`409 withdrawal_idempotency_conflict`），可通过 `err.existing_withdrawal_id` 和 `err.conflicting_fields` 查看详情。
+
 API 调用失败会抛出带类型的 `ApiError` 子类，并完整保留 HTTP 状态码、错误详情（problem details）、字段名、错误码、响应头以及 `Retry-After` 值。默认传输层不自动跟随重定向：签名请求只会发送至 `base_url`，收到 `3xx` 响应会直接抛出携带该状态码的 `ApiError`。`timeout`（单位为秒，默认 30）约束的是每一次阻塞式套接字操作（建立连接以及每次读取），而不是整个请求的总耗时：如果服务端持续缓慢输出数据，单次请求耗时仍可能超过 `timeout`，且重试会各自计算尝试次数。
 
 解析 Webhook 之前，务必先针对精确的原始请求体执行 HMAC-SHA256 签名验证：

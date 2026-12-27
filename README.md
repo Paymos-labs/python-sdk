@@ -136,6 +136,60 @@ list, because that loop either spins forever or stops on the first quiet page
 and leaves reconciliation silently behind. `confirmed_from` is the first poll's
 lower bound only; afterwards the stored cursor is the resume mechanism.
 
+### Discovery and exchange rates
+
+```python
+# Public asset and network catalog — GET /v1/catalog (no API key or HMAC headers)
+catalog = paymos.catalog.get()
+
+# Exchange rates — GET /v1/rates (Payment pk_ or Payout rk_ key)
+rates = paymos.rates.get(currency=["USDT", "USDC"], fiat=["USD", "EUR"])
+
+# Project payment methods and payment_window_seconds — GET /v1/projects/{project_id}/payment-methods (pk_ key)
+methods = paymos.projects.payment_methods("prj_...")
+print(methods["payment_window_seconds"], len(methods["items"]))
+```
+
+### Withdrawals, fee estimates, and idempotency
+
+Use a Payout key (`rk_test_...` or `rk_live_...`) to inspect available networks, minimums, fees, and warm/cold destination estimates before creating a withdrawal:
+
+```python
+from paymos import ConflictError
+
+options = paymos.withdrawals.options()
+estimate = paymos.withdrawals.estimate(
+    currency="USDT",
+    network="TRC20",
+    destination_address="TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+    amount="50.00",
+)
+print(estimate["fee"], estimate["destination_state"], estimate["total_debit"], estimate["blockers"])
+
+try:
+    withdrawal = paymos.withdrawals.create(
+        destination_address="TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+        network="TRC20",
+        currency="USDT",
+        amount="50.00",
+        external_order_id="payout_2026_05_01_001",
+        max_fee="2.00",  # optional fee ceiling
+    )
+except ConflictError as err:
+    if err.code == "withdrawal_fee_exceeded":
+        print(err.actual_fee, err.max_fee)
+    elif err.code == "withdrawal_idempotency_conflict":
+        print(err.existing_withdrawal_id, err.conflicting_fields)
+    raise
+
+# Withdrawal list items include optional tx_hash and explorer_url once broadcast
+page = paymos.withdrawals.list(status=["completed"], limit=20)
+for item in page["items"]:
+    print(item["withdrawal_id"], item.get("tx_hash"), item.get("explorer_url"))
+```
+
+Passing `max_fee` rejects a payout with `409 withdrawal_fee_exceeded` (`err.actual_fee`, `err.max_fee`) when the live network fee exceeds your cap. `withdrawals.create` validates parameters strictly on replay: reusing `external_order_id` with identical parameters returns HTTP `200` with `Idempotent-Replayed: true`, while changing parameters raises `ConflictError` (`409 withdrawal_idempotency_conflict`) with `err.existing_withdrawal_id` and `err.conflicting_fields`.
+
 API failures raise typed subclasses of `ApiError` and preserve the HTTP status,
 problem details, field, error code, headers, and `Retry-After` value. The default
 transport does not follow redirects: a signed request is sent only to `base_url`, and a

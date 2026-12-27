@@ -116,6 +116,60 @@ def credit_deposit(deposit):
 
 Cuatro detalles que atrapan a quien supone sin verificar. Repetir el mismo `external_id` devuelve el **mismo** canal — `200` en lugar de `201`, y ambos cuerpos contienen el canal, así que llamarlo en cada checkout es seguro: una repetición no es un duplicado ni un error. El campo `address` de una red falta hasta que esa red completa el aprovisionamiento y nunca cambia una vez aparece, por lo que su ausencia significa "todavía no", no "sin dirección". Un `minimum_deposit` ausente significa "no podemos cotizar un mínimo ahora mismo", nunca "no hay mínimo": interpretarlo como cero provoca que el comercio acepte un depósito por debajo del mínimo activo que jamás se acreditará. Y `next_cursor` nunca está vacío, ni siquiera en una página sin elementos: guárdalo y reanuda desde él, y nunca hagas un bucle hasta que sea falso (*falsy*) como hace `iterate()` con una lista, porque ese bucle o gira indefinidamente o se detiene en la primera página vacía dejando la conciliación retrasada en silencio. `confirmed_from` es únicamente el límite inferior del primer sondeo; después, el cursor guardado es el mecanismo de reanudación.
 
+### Catálogo, tipos de cambio y métodos de pago
+
+```python
+# Catálogo público de activos y redes — GET /v1/catalog (sin clave API ni cabeceras HMAC)
+catalog = paymos.catalog.get()
+
+# Tipos de cambio — GET /v1/rates (clave Payment pk_ o Payout rk_)
+rates = paymos.rates.get(currency=["USDT", "USDC"], fiat=["USD", "EUR"])
+
+# Métodos de pago del proyecto y payment_window_seconds — GET /v1/projects/{project_id}/payment-methods (clave pk_)
+methods = paymos.projects.payment_methods("prj_...")
+print(methods["payment_window_seconds"], len(methods["items"]))
+```
+
+### Retiros, estimación de comisión e idempotencia
+
+Usa una clave Payout (`rk_test_...` o `rk_live_...`) para consultar redes disponibles, mínimos, comisiones y la estimación `warm`/`cold` antes de crear un retiro:
+
+```python
+from paymos import ConflictError
+
+options = paymos.withdrawals.options()
+estimate = paymos.withdrawals.estimate(
+    currency="USDT",
+    network="TRC20",
+    destination_address="TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+    amount="50.00",
+)
+print(estimate["fee"], estimate["destination_state"], estimate["total_debit"], estimate["blockers"])
+
+try:
+    withdrawal = paymos.withdrawals.create(
+        destination_address="TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+        network="TRC20",
+        currency="USDT",
+        amount="50.00",
+        external_order_id="payout_2026_05_01_001",
+        max_fee="2.00",  # límite máximo de comisión opcional
+    )
+except ConflictError as err:
+    if err.code == "withdrawal_fee_exceeded":
+        print(err.actual_fee, err.max_fee)
+    elif err.code == "withdrawal_idempotency_conflict":
+        print(err.existing_withdrawal_id, err.conflicting_fields)
+    raise
+
+# Los elementos de withdrawals.list incluyen tx_hash y explorer_url opcionales al difundirse
+page = paymos.withdrawals.list(status=["completed"], limit=20)
+for item in page["items"]:
+    print(item["withdrawal_id"], item.get("tx_hash"), item.get("explorer_url"))
+```
+
+Pasar `max_fee` rechaza el retiro con `409 withdrawal_fee_exceeded` (`err.actual_fee`, `err.max_fee`) si la comisión real supera el tope. `withdrawals.create` valida estrictamente los parámetros al reintentar: repetir el mismo `external_order_id` con parámetros idénticos devuelve HTTP `200` con `Idempotent-Replayed: true`, mientras que cambiar parámetros lanza `ConflictError` (`409 withdrawal_idempotency_conflict`) con `err.existing_withdrawal_id` y `err.conflicting_fields`.
+
 Los fallos de la API lanzan subclases tipadas de `ApiError` y conservan el código de estado HTTP, los detalles del problema (*problem details*), el campo, el código de error, las cabeceras y el valor de `Retry-After`. El transporte predeterminado no sigue redirecciones: una solicitud firmada solo se envía a `base_url`, y una respuesta `3xx` lanza `ApiError` con ese estado. `timeout` (en segundos, predeterminado 30) acota cada operación bloqueante de socket —conexión y cada lectura—, no la solicitud completa: un servidor que envíe datos lentamente puede hacer que un intento dure más que `timeout`. Los reintentos añaden sus propios intentos.
 
 Verifica los webhooks contra el cuerpo sin procesar exacto de la solicitud antes de analizarlo:
