@@ -120,7 +120,7 @@ class ConformanceTests(unittest.TestCase):
         calls = []
 
         def transport(method, url, headers, body, timeout):
-            calls.append((method, url, body.decode() if body else None, headers["User-Agent"]))
+            calls.append((method, url, body.decode() if body else None, headers["User-Agent"], dict(headers)))
             return Response(200, '{"items":[],"next_cursor":null}', {})
 
         client = Paymos("pk_test_key", "sk_test_secret", transport=transport, max_retries=0, clock=lambda: 1700000000)
@@ -155,13 +155,49 @@ class ConformanceTests(unittest.TestCase):
                 ("POST", "/v1/sandbox/withdrawals/wdr_1/simulate-completion"),
                 ("GET", "/v1/balances"),
             ],
-            [(method, url.removeprefix("https://api.paymos.io")) for method, url, _body, _agent in calls],
+            [(method, url.removeprefix("https://api.paymos.io")) for method, url, _body, _agent, _headers in calls],
         )
         self.assertTrue(all(call[3] == f"paymos-python/{VERSION}" for call in calls))
+        # C8-07: GET /v1/time must be anonymous (no Authorization or X-Request-Timestamp headers).
+        self.assertNotIn("Authorization", calls[0][4])
+        self.assertNotIn("X-Request-Timestamp", calls[0][4])
         create_body = json.loads(calls[1][2])
         self.assertEqual(
             {"project_id": "prj_1", "amount": "10.00", "currency": "USD", "external_order_id": "order_1"}, create_body
         )
+
+    def test_empty_or_whitespace_ids_raise_value_error_before_http(self):
+        calls = []
+
+        def transport(*args):
+            calls.append(args)
+            return Response(200, "{}", {})
+
+        client = Paymos("pk_test_key", "sk_test_secret", transport=transport, max_retries=0)
+        for blank in ("", "   ", "\t\n"):
+            with self.subTest(blank=repr(blank)):
+                for call in (
+                    lambda b=blank: client.invoices.get(b),
+                    lambda b=blank: client.invoices.cancel(b, "reason"),
+                    lambda b=blank: client.invoices.confirm_payment(b, "USDT", "TRC20"),
+                    lambda b=blank: client.invoices.simulate_payment(b, "paid"),
+                    lambda b=blank: client.withdrawals.get(b),
+                    lambda b=blank: client.withdrawals.cancel(b, "reason"),
+                    lambda b=blank: client.withdrawals.simulate_completion(b),
+                    lambda b=blank: client.refunds.get(b),
+                    lambda b=blank: client.refunds.simulate(b, "completed"),
+                    lambda b=blank: client.payment_channels.get(b),
+                    lambda b=blank: client.payment_channels.block(b),
+                    lambda b=blank: client.payment_channels.unblock(b),
+                    lambda b=blank: client.payment_channels.simulate_deposit(
+                        b, amount="10.00", currency="USDT", network="TRC20"
+                    ),
+                    lambda b=blank: client.payment_channel_deposits.get(b),
+                    lambda b=blank: client.projects.payment_methods(b),
+                ):
+                    with self.assertRaises(ValueError):
+                        call()
+        self.assertEqual([], calls)
 
     def test_problem_details_uses_top_level_code(self):
         vector = CONTRACT["vectors"]["problem_details"]["multi"]

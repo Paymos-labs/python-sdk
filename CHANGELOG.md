@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-30
+
+- fix(plugins): resolve PrestaShop 8/9 canConfigure tab names and unblock Python/Java/LearnPress autorelease
+- fix(plugins,sdks): harden webhook env parity, retry storms, SSRF, redirects & release scripts (Waves 3-10)
+
 ## [1.8.0] - 2026-12-27
 
 - feat(merchant-api): add discovery, rates, payout estimate/controls, project payment window, SDK/MCP/docs/Elsa parity

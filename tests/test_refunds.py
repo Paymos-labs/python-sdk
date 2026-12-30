@@ -401,6 +401,26 @@ class RefundTests(unittest.TestCase):
                 self.assertIsInstance(refund["created_at"], int)
                 self.assertNotIn("completed_at", refund)
 
+    def test_rejects_dot_segment_and_empty_ids_before_http(self):
+        client, calls = _client()
+        for bad_id in ("", "   ", ".", "..", " . ", " .. ", "\t..\n"):
+            with self.subTest(bad_id=bad_id):
+                with self.assertRaises(ValueError):
+                    client.refunds.get(bad_id)
+                with self.assertRaises(ValueError):
+                    client.refunds.simulate(bad_id, "completed")
+                with self.assertRaises(ValueError):
+                    client.invoices.get(bad_id)
+                with self.assertRaises(ValueError):
+                    client.withdrawals.get(bad_id)
+                with self.assertRaises(ValueError):
+                    client.payment_channels.get(bad_id)
+                with self.assertRaises(ValueError):
+                    client.payment_channel_deposits.get(bad_id)
+                with self.assertRaises(ValueError):
+                    client.projects.payment_methods(bad_id)
+        self.assertEqual([], calls)
+
 
 if __name__ == "__main__":
     unittest.main()

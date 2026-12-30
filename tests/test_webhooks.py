@@ -103,6 +103,31 @@ class WebhookPaymentChannelDepositTests(unittest.TestCase):
                     verifier.construct_event(header, raw_body, now=1700000000)
                 self.assertFalse(verifier.verify(header, raw_body, now=1700000000))
 
+    def test_non_ascii_v1_and_non_str_header_raise_signature_mismatch_not_type_error(self):
+        verifier = WebhookVerifier(SECRET)
+        timestamp = 1700000000
+        raw_body = b'{"event_id":"evt_1","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{}}'
+        non_ascii_sig = "\u00e9" * 64
+        bad_header = f"t={timestamp},v1={non_ascii_sig}"
+
+        with self.assertRaises(SignatureMismatchError):
+            verifier.assert_valid(bad_header, raw_body, now=timestamp)
+        with self.assertRaises(SignatureMismatchError):
+            verifier.construct_event(bad_header, raw_body, now=timestamp)
+        self.assertFalse(verifier.verify(bad_header, raw_body, now=timestamp))
+
+        # A valid rotated signature after a non-ASCII 64-char candidate still verifies cleanly.
+        valid_header = _signature_header(SECRET, timestamp, raw_body)
+        valid_v1 = valid_header.split(",v1=", 1)[1]
+        self.assertTrue(verifier.verify(f"t={timestamp},v1={non_ascii_sig},v1={valid_v1}", raw_body, now=timestamp))
+
+        # Non-string headers must fail closed with SignatureMismatchError rather than str() coercion.
+        for non_str in (None, 123, valid_header.encode("utf-8")):
+            with self.subTest(header_type=type(non_str).__name__):
+                with self.assertRaises(SignatureMismatchError):
+                    verifier.assert_valid(non_str, raw_body, now=timestamp)  # type: ignore[arg-type]
+                self.assertFalse(verifier.verify(non_str, raw_body, now=timestamp))  # type: ignore[arg-type]
+
 
 if __name__ == "__main__":
     unittest.main()
